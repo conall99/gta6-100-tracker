@@ -121,8 +121,8 @@ async function getAuthenticatedUser(req) {
   return user || null;
 }
 
-function isValidEmail(email) {
-  return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email) && email.length <= 160;
+function isValidUsername(username) {
+  return typeof username === 'string' && username.length >= 3 && username.length <= 32 && /^[a-zA-Z0-9 _.-]+$/.test(username);
 }
 
 function sanitizeProgressPayload(raw) {
@@ -177,32 +177,31 @@ async function handleApi(req, res, urlPath) {
     return sendJson(res, 200, { ok: true }, { 'Set-Cookie': buildClearCookie(req) });
   }
 
-  // Email + Password Registration
+  // Unique Username + Password Registration (no email required)
   if (method === 'POST' && urlPath === '/api/auth/register') {
     if (!authLimiter.check(`auth:${getClientIp(req)}`)) {
       return sendJson(res, 429, { error: 'Too many requests. Please wait a minute and try again.' });
     }
     const body = await readJsonBody(req, 32 * 1024);
-    const email = String(body.email || '').trim().toLowerCase();
+    const username = String(body.username || body.displayName || '').trim().replace(/\s+/g, ' ');
     const password = String(body.password || '');
-    const displayName = String(body.displayName || '').trim().slice(0, 48) || email.split('@')[0];
 
-    if (!isValidEmail(email)) {
-      return sendJson(res, 400, { error: 'Please enter a valid email address.' });
+    if (!isValidUsername(username)) {
+      return sendJson(res, 400, { error: 'Username must be 3–32 characters (letters, numbers, spaces, _, -, .).' });
     }
     if (password.length < 8 || password.length > 128) {
       return sendJson(res, 400, { error: 'Password must be at least 8 characters long.' });
     }
 
-    const existing = await storage.getUserByEmail(email);
+    const existing = await storage.getUserByUsername(username);
     if (existing) {
-      return sendJson(res, 409, { error: 'An account with this email already exists. Try signing in.' });
+      return sendJson(res, 409, { error: 'That username is already taken. Please choose another.' });
     }
 
     const user = {
       id: `usr_${crypto.randomBytes(12).toString('hex')}`,
-      email,
-      displayName,
+      username,
+      displayName: username,
       provider: 'password',
       passwordHash: hashPassword(password),
       createdAt: new Date().toISOString()
@@ -213,18 +212,22 @@ async function handleApi(req, res, urlPath) {
     return sendJson(res, 201, { user: sanitizeUser(user) }, { 'Set-Cookie': buildSessionCookie(token, req) });
   }
 
-  // Email + Password Login
+  // Username (Display Name) + Password Login
   if (method === 'POST' && urlPath === '/api/auth/login') {
     if (!authLimiter.check(`auth:${getClientIp(req)}`)) {
       return sendJson(res, 429, { error: 'Too many login attempts. Please wait a minute.' });
     }
     const body = await readJsonBody(req, 32 * 1024);
-    const email = String(body.email || '').trim().toLowerCase();
+    const username = String(body.username || body.displayName || '').trim().replace(/\s+/g, ' ');
     const password = String(body.password || '');
 
-    const user = await storage.getUserByEmail(email);
+    if (!username || !password) {
+      return sendJson(res, 400, { error: 'Please enter your display name and password.' });
+    }
+
+    const user = await storage.getUserByUsername(username);
     if (!user || !user.passwordHash || !verifyPassword(password, user.passwordHash)) {
-      return sendJson(res, 401, { error: 'Invalid email or password.' });
+      return sendJson(res, 401, { error: 'Invalid display name or password.' });
     }
 
     const token = signSession(user, SESSION_SECRET);
@@ -345,6 +348,6 @@ server.listen(PORT, '0.0.0.0', () => {
   console.log(`\n🌴 LEONIDA 100% — GTA VI Completion Tracker`);
   console.log(`   Local:    http://localhost:${PORT}`);
   console.log(`   Storage:  ${storage.backendName}`);
-  console.log(`   Google:   ${GOOGLE_CLIENT_ID ? 'Enabled' : 'Not configured (Email/Password active)'}`);
+  console.log(`   Google:   ${GOOGLE_CLIENT_ID ? 'Enabled' : 'Not configured (Username/Password active)'}`);
   console.log(`   Press Ctrl+C to stop.\n`);
 });

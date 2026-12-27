@@ -69,7 +69,22 @@ class App {
     this.bindNav();
     this.updateHUD();
     store.subscribe(() => this.updateHUD());
-    this.authController.init();
+    this.authController.init().finally(() => {
+      this.showOneTimeMigrationNotice();
+    });
+  }
+
+  showOneTimeMigrationNotice() {
+    const NOTICE_KEY = 'leonida_notice_email_removed_v1';
+    try {
+      if (localStorage.getItem(NOTICE_KEY)) return;
+      localStorage.setItem(NOTICE_KEY, '1');
+    } catch {
+      // If storage is unavailable, still show once this session
+    }
+    setTimeout(() => {
+      this.showToast('email sign in has been removed. please use display name and password', 6500);
+    }, 350);
   }
 
   bindNav() {
@@ -112,13 +127,13 @@ class App {
     this.hudRing.style.strokeDashoffset = offset.toFixed(2);
   }
 
-  showToast(message) {
+  showToast(message, durationMs = 2600) {
     this.toastEl.textContent = message;
     this.toastEl.classList.add('visible');
     clearTimeout(this.toastTimer);
     this.toastTimer = setTimeout(() => {
       this.toastEl.classList.remove('visible');
-    }, 2600);
+    }, durationMs);
   }
 }
 

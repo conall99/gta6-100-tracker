@@ -9,7 +9,7 @@ function escapeHtml(str) {
 }
 
 function getInitials(user) {
-  const name = (user?.displayName || user?.email || '?').trim();
+  const name = (user?.displayName || user?.username || '?').trim();
   const parts = name.split(/\s+/);
   if (parts.length >= 2) return (parts[0][0] + parts[1][0]).toUpperCase();
   return name.slice(0, 2).toUpperCase();
@@ -99,7 +99,7 @@ export class AuthController {
       <span class="auth-btn-label">${escapeHtml(this.user.displayName)}</span>
       <span class="sync-dot ${dotClass}" title="Cloud sync: ${this.syncState}"></span>
     `;
-    this.buttonEl.title = `Signed in as ${this.user.email} (${this.syncState})`;
+    this.buttonEl.title = `Signed in as ${this.user.displayName} (${this.syncState})`;
   }
 
   scheduleCloudPush() {
@@ -267,7 +267,7 @@ export class AuthController {
                 : `<div class="account-avatar-lg initials">${escapeHtml(getInitials(this.user))}</div>`}
               <div>
                 <div class="account-name">${escapeHtml(this.user.displayName)}</div>
-                <div class="muted small">${escapeHtml(this.user.email)}</div>
+                <div class="muted small">Username: ${escapeHtml(this.user.username || this.user.displayName)}</div>
                 <div class="account-sync-meta">
                   Cloud Storage: <strong>${this.storageBackend === 'firestore' ? 'Google Cloud Firestore' : 'Server Storage'}</strong> • Last synced: ${escapeHtml(syncedLabel)}
                 </div>
@@ -321,19 +321,14 @@ export class AuthController {
 
           ${this.googleClientId ? `
             <div class="google-btn-wrap" id="googleSignInBtn"></div>
-            <div class="auth-divider"><span>or continue with email</span></div>
+            <div class="auth-divider"><span>or continue with display name</span></div>
           ` : ''}
 
           <div class="auth-error hidden" id="authErrorBox"></div>
 
           <form class="auth-form" id="authForm">
-            ${isReg ? `
-              <label class="field-label">Display Name
-                <input type="text" id="authDisplayName" placeholder="e.g. ViceRunner" maxlength="48" autocomplete="nickname"/>
-              </label>
-            ` : ''}
-            <label class="field-label">Email
-              <input type="email" id="authEmail" placeholder="you@example.com" required autocomplete="email"/>
+            <label class="field-label">${isReg ? 'Unique Username / Display Name' : 'Display Name'}
+              <input type="text" id="authUsername" placeholder="${isReg ? 'Pick a unique name (3–32 chars)' : 'Your display name'}" required minlength="3" maxlength="32" autocomplete="username"/>
             </label>
             <label class="field-label">Password
               <input type="password" id="authPassword" placeholder="${isReg ? 'At least 8 characters' : 'Your password'}" required minlength="8" autocomplete="${isReg ? 'new-password' : 'current-password'}"/>
@@ -376,16 +371,15 @@ export class AuthController {
       submitBtn.disabled = true;
       submitBtn.textContent = isReg ? 'Creating account…' : 'Signing in…';
 
-      const email = this.modalRootEl.querySelector('#authEmail').value.trim();
+      const username = this.modalRootEl.querySelector('#authUsername').value.trim();
       const password = this.modalRootEl.querySelector('#authPassword').value;
-      const displayName = isReg ? this.modalRootEl.querySelector('#authDisplayName').value.trim() : undefined;
 
       try {
         const res = await fetch(isReg ? '/api/auth/register' : '/api/auth/login', {
           method: 'POST',
           credentials: 'same-origin',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ email, password, displayName })
+          body: JSON.stringify({ username, password })
         });
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || 'Authentication failed');

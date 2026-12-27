@@ -146,7 +146,7 @@ export class DashboardView {
             <h3>Cloud Sync &amp; Progress Backup</h3>
             <p class="muted small">
               ${this.getAuthUser()
-                ? `Signed in as <strong>${this.getAuthUser().displayName}</strong> (${this.getAuthUser().email}) — progress syncs automatically to the cloud.`
+                ? `Signed in as <strong>${this.getAuthUser().displayName}</strong> — progress syncs automatically to the cloud.`
                 : 'Currently saving locally in this browser. Sign in to store your progress in the cloud across devices, or export a JSON backup anytime.'}
             </p>
           </div>
