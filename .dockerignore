@@ -1,0 +1,7 @@
+data/store/
+.git/
+node_modules/
+*.log
+.env
+.env.*
+DEPLOY_GCP.md

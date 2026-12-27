@@ -1,0 +1,12 @@
+{
+  "name": "leonida-100-tracker",
+  "version": "2.0.0",
+  "description": "LEONIDA 100% — GTA VI Interactive Map, Completion Tracker & Cloud Sync",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}

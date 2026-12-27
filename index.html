@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no"/>
+  <title>LEONIDA 100% — GTA VI Completion Tracker &amp; Interactive Map</title>
+  <link rel="stylesheet" href="styles.css"/>
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top HUD Navigation Bar -->
+    <header class="app-header">
+      <div class="brand">
+        <div class="brand-logo">VI</div>
+        <div class="brand-text">
+          <h1>LEONIDA <span>100%</span></h1>
+          <div class="brand-sub">GTA VI Completion Companion</div>
+        </div>
+      </div>
+
+      <nav class="desktop-nav" aria-label="Main navigation">
+        <button class="nav-tab active" data-nav-view="map">🗺 Interactive Map</button>
+        <button class="nav-tab" data-nav-view="checklist">📋 100% Checklist &amp; Guides</button>
+        <button class="nav-tab" data-nav-view="dashboard">🏆 Overview &amp; Backup</button>
+      </nav>
+
+      <div class="header-right-group">
+        <div class="hud-progress" data-nav-view="dashboard" title="View 100% Overview">
+          <div class="hud-ring-wrap">
+            <svg viewBox="0 0 40 40" width="38" height="38">
+              <circle class="hud-ring-bg" cx="20" cy="20" r="16"/>
+              <circle class="hud-ring-fill" id="hudRingFill" cx="20" cy="20" r="16" stroke-dasharray="100.53" stroke-dashoffset="100.53"/>
+            </svg>
+          </div>
+          <div class="hud-stats">
+            <div class="hud-pct" id="hudPctText">0.0%</div>
+            <div class="hud-sub" id="hudSubText">0/35 Reqs • 0 Pins</div>
+          </div>
+        </div>
+
+        <button class="auth-header-btn" id="authHeaderBtn" title="Sign in to sync your progress">
+          <span class="auth-icon">👤</span>
+          <span class="auth-btn-label">Sign In</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Main Views -->
+    <main class="app-main">
+      <section class="view-panel active" id="viewMap"></section>
+      <section class="view-panel" id="viewChecklist"></section>
+      <section class="view-panel" id="viewDashboard"></section>
+    </main>
+
+    <!-- Mobile Bottom Tab Bar -->
+    <nav class="mobile-nav" aria-label="Mobile navigation">
+      <button class="mobile-tab active" data-nav-view="map">
+        <span class="m-icon">🗺</span>
+        <span>Map</span>
+      </button>
+      <button class="mobile-tab" data-nav-view="checklist">
+        <span class="m-icon">📋</span>
+        <span>Checklist</span>
+      </button>
+      <button class="mobile-tab" data-nav-view="dashboard">
+        <span class="m-icon">🏆</span>
+        <span>Overview</span>
+      </button>
+    </nav>
+  </div>
+
+  <!-- Auth Modal Root -->
+  <div id="authModalRoot"></div>
+
+  <!-- Toast Notification -->
+  <div class="toast" id="toastNotification" role="status" aria-live="polite"></div>
+
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>
