@@ -57,7 +57,7 @@ export class AuthController {
     this.renderHeaderButton();
 
     if (this.user) {
-      await this.syncOnSignIn({ silent: true });
+      await this.syncOnSignIn({ silent: true, isNewAccount: false });
     }
   }
 
@@ -70,7 +70,7 @@ export class AuthController {
 
   subscribeStoreSync() {
     store.subscribe((state, event) => {
-      if (!this.user) return;
+      if (!this.user || store.activeUserId !== this.user.id) return;
       if (event && event.skipCloudPush) return;
       this.scheduleCloudPush();
     });
@@ -107,12 +107,14 @@ export class AuthController {
     this.renderHeaderButton();
     clearTimeout(this._syncTimer);
     this._syncTimer = setTimeout(() => {
+      this._syncTimer = null;
       this.pushProgress({ silent: true });
     }, 650);
   }
 
   async pushProgress({ silent = false } = {}) {
-    if (!this.user) return false;
+    if (!this.user || store.activeUserId !== this.user.id) return false;
+    const expectedUid = this.user.id;
     this.syncState = 'syncing';
     this.renderHeaderButton();
     try {
@@ -122,9 +124,16 @@ export class AuthController {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ progress: store.state })
       });
+      // Ignore stale response if user signed out or switched accounts mid-request
+      if (!this.user || this.user.id !== expectedUid) return false;
+
       if (res.status === 401) {
+        clearTimeout(this._syncTimer);
+        this._syncTimer = null;
         this.user = null;
         this.syncState = 'idle';
+        this.lastSyncedAt = null;
+        store.exitAuthenticatedSession();
         this.renderHeaderButton();
         return false;
       }
@@ -137,43 +146,88 @@ export class AuthController {
       return true;
     } catch (err) {
       console.warn('Cloud push failed:', err);
-      this.syncState = 'error';
-      this.renderHeaderButton();
+      if (this.user && this.user.id === expectedUid) {
+        this.syncState = 'error';
+        this.renderHeaderButton();
+      }
       if (!silent) this.onToast('Cloud sync failed — saved locally');
       return false;
     }
   }
 
-  async syncOnSignIn({ silent = false } = {}) {
+  async syncOnSignIn({ silent = false, isNewAccount = false } = {}) {
     if (!this.user) return;
+    const expectedUid = this.user.id;
+    clearTimeout(this._syncTimer);
+    this._syncTimer = null;
+
     this.syncState = 'syncing';
     this.renderHeaderButton();
     try {
       const res = await fetch('/api/progress', { credentials: 'same-origin' });
+      if (!this.user || this.user.id !== expectedUid) return;
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
 
-      if (data.progress) {
-        const mergedChanged = store.applyCloudState(data.progress, { mergeWithLocal: true });
-        this.lastSyncedAt = data.updatedAt || null;
-        if (mergedChanged) {
-          await this.pushProgress({ silent: true });
-        } else {
-          this.syncState = 'synced';
-          this.renderHeaderButton();
-        }
-        if (!silent) this.onToast(`☁ Signed in & synced as ${this.user.displayName}`);
-      } else {
-        // Brand-new account: push current local progress up to the cloud
+      // Strictly isolate accounts:
+      // - Existing account login: ALWAYS loads strictly that account's cloud progress (never merges another user's local data)
+      // - Brand-new account registration: imports guest progress ONLY if genuine guest progress existed while signed out; otherwise starts clean at 0%
+      const { shouldPushToCloud } = store.enterAuthenticatedSession(
+        this.user.id,
+        data.progress || null,
+        { importGuestIfCloudEmpty: isNewAccount }
+      );
+
+      this.lastSyncedAt = data.updatedAt || null;
+
+      if (shouldPushToCloud) {
         await this.pushProgress({ silent: true });
-        if (!silent) this.onToast(`☁ Account ready — progress saved for ${this.user.displayName}`);
+        if (!silent) this.onToast(`☁ Account created — guest progress saved for ${this.user.displayName}`);
+      } else {
+        this.syncState = 'synced';
+        this.renderHeaderButton();
+        if (!silent) {
+          this.onToast(
+            isNewAccount
+              ? `☁ Account created — ready to track for ${this.user.displayName}`
+              : `☁ Signed in & loaded progress for ${this.user.displayName}`
+          );
+        }
       }
     } catch (err) {
       console.warn('Cloud pull failed:', err);
-      this.syncState = 'error';
-      this.renderHeaderButton();
-      if (!silent) this.onToast('Signed in (offline — will sync shortly)');
+      if (this.user && this.user.id === expectedUid) {
+        store.enterAuthenticatedSession(this.user.id, null, { importGuestIfCloudEmpty: false });
+        this.syncState = 'error';
+        this.renderHeaderButton();
+      }
+      if (!silent) this.onToast('Signed in (could not reach cloud sync yet)');
     }
+  }
+
+  async signOut() {
+    // Flush any pending unsaved change for the current user BEFORE invalidating the session cookie
+    if (this._syncTimer && this.user && store.activeUserId === this.user.id) {
+      clearTimeout(this._syncTimer);
+      this._syncTimer = null;
+      await this.pushProgress({ silent: true });
+    }
+    clearTimeout(this._syncTimer);
+    this._syncTimer = null;
+
+    await fetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin' }).catch(() => {});
+
+    this.user = null;
+    this.syncState = 'idle';
+    this.lastSyncedAt = null;
+
+    // Immediately wipe all visible progress & cached account data from browser
+    store.exitAuthenticatedSession();
+
+    this.renderHeaderButton();
+    this.closeModal();
+    this.onToast('Signed out — view cleared to fresh guest state');
+    document.dispatchEvent(new CustomEvent('leonida:auth-changed', { detail: { user: null } }));
   }
 
   openModal(mode = 'login') {
@@ -237,7 +291,7 @@ export class AuthController {
       if (!res.ok) throw new Error(data.error || 'Google Sign-In failed');
       this.user = data.user;
       this.closeModal();
-      await this.syncOnSignIn({ silent: false });
+      await this.syncOnSignIn({ silent: false, isNewAccount: false });
       document.dispatchEvent(new CustomEvent('leonida:auth-changed', { detail: { user: this.user } }));
     } catch (err) {
       if (errEl) {
@@ -273,7 +327,7 @@ export class AuthController {
                 </div>
               </div>
             </div>
-            <p class="muted small">All checked map pins, 100% checklist counts, and custom waypoints sync automatically across your devices.</p>
+            <p class="muted small">Your progress is stored privately in your account and clears from this browser whenever you sign out.</p>
             <div class="auth-account-actions">
               <button class="btn-primary" id="btnForceSync">☁ Sync Now</button>
               <button class="btn-secondary" id="btnSignOut">Sign Out</button>
@@ -291,13 +345,7 @@ export class AuthController {
         this.renderModal();
       });
       this.modalRootEl.querySelector('#btnSignOut').addEventListener('click', async () => {
-        await fetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin' }).catch(() => {});
-        this.user = null;
-        this.syncState = 'idle';
-        this.renderHeaderButton();
-        this.closeModal();
-        this.onToast('Signed out — local guest mode active');
-        document.dispatchEvent(new CustomEvent('leonida:auth-changed', { detail: { user: null } }));
+        await this.signOut();
       });
       return;
     }
@@ -339,7 +387,9 @@ export class AuthController {
           </form>
 
           <p class="muted small auth-guest-note">
-            Any progress already checked on this device will automatically merge into your account when you sign in.
+            ${isReg
+              ? 'Each account has its own isolated cloud save.'
+              : 'Signing in loads only your account’s saved cloud progress.'}
           </p>
         </div>
       </div>
@@ -386,7 +436,7 @@ export class AuthController {
 
         this.user = data.user;
         this.closeModal();
-        await this.syncOnSignIn({ silent: false });
+        await this.syncOnSignIn({ silent: false, isNewAccount: isReg });
         document.dispatchEvent(new CustomEvent('leonida:auth-changed', { detail: { user: this.user } }));
       } catch (err) {
         errBox.textContent = err.message;

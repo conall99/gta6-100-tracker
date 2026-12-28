@@ -1,7 +1,9 @@
 import { REQUIREMENTS, REQUIREMENT_CATEGORIES } from '../data/requirements.js';
 import { MAP_CATEGORIES, MAP_MARKERS, REGIONS } from '../data/mapData.js';
 
-const STORAGE_KEY = 'leonida_100_tracker_v1';
+const LEGACY_STORAGE_KEY = 'leonida_100_tracker_v1';
+const GUEST_STORAGE_KEY = 'leonida_guest_state_v2';
+const userStorageKey = (uid) => `leonida_user_state_${uid}`;
 
 // Official GTA VI Collectible Card Set sizes (for counting completed sets toward 15/18)
 const CARD_SET_TARGETS = {
@@ -23,7 +25,7 @@ const defaultVisibleCategories = () => {
   return vis;
 };
 
-const defaultState = () => ({
+export const defaultState = () => ({
   completedMarkers: {},    // { [markerId]: true }
   completedSubTasks: {},   // { [markerId]: { [subTaskId]: true } }
   manualCounts: {},        // { [reqId]: number } (only set when user manually adjusts)
@@ -38,9 +40,30 @@ const defaultState = () => ({
   _verifiedDataV2: true
 });
 
+function normalizeState(raw) {
+  if (!raw || typeof raw !== 'object') return defaultState();
+  const mergedVis = raw._verifiedDataV2
+    ? { ...defaultVisibleCategories(), ...(raw.visibleCategories || {}) }
+    : defaultVisibleCategories();
+
+  return {
+    ...defaultState(),
+    ...raw,
+    completedMarkers: raw.completedMarkers && typeof raw.completedMarkers === 'object' ? { ...raw.completedMarkers } : {},
+    completedSubTasks: raw.completedSubTasks && typeof raw.completedSubTasks === 'object'
+      ? JSON.parse(JSON.stringify(raw.completedSubTasks))
+      : {},
+    manualCounts: raw.manualCounts && typeof raw.manualCounts === 'object' ? { ...raw.manualCounts } : {},
+    customMarkers: Array.isArray(raw.customMarkers) ? raw.customMarkers.slice() : [],
+    _verifiedDataV2: true,
+    visibleCategories: mergedVis
+  };
+}
+
 class Store {
   constructor() {
-    this.state = this.load();
+    this.activeUserId = null;
+    this.state = this.loadGuestState();
     this.listeners = new Set();
     this._markerIndex = new Map();
     this.rebuildMarkerIndex();
@@ -54,34 +77,101 @@ class Store {
     }
   }
 
-  load() {
+  _readKey(key) {
     try {
-      const raw = localStorage.getItem(STORAGE_KEY);
-      if (!raw) return defaultState();
-      const parsed = JSON.parse(raw);
-
-      // Migrate cleanly when upgrading to verified Open GTA 6 Map dataset
-      const mergedVis = parsed._verifiedDataV2
-        ? { ...defaultVisibleCategories(), ...(parsed.visibleCategories || {}) }
-        : defaultVisibleCategories();
-
-      return {
-        ...defaultState(),
-        ...parsed,
-        _verifiedDataV2: true,
-        visibleCategories: mergedVis
-      };
+      const raw = localStorage.getItem(key);
+      if (!raw) return null;
+      return normalizeState(JSON.parse(raw));
     } catch {
-      return defaultState();
+      return null;
     }
   }
 
-  save() {
+  _writeKey(key, value) {
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(this.state));
+      localStorage.setItem(key, JSON.stringify(value));
     } catch (e) {
       console.warn('Could not save to localStorage:', e);
     }
+  }
+
+  _removeKey(key) {
+    try {
+      localStorage.removeItem(key);
+    } catch {
+      // ignore
+    }
+  }
+
+  // Only load strictly unauthenticated guest state (never an authenticated user's cache)
+  loadGuestState() {
+    const guest = this._readKey(GUEST_STORAGE_KEY);
+    return guest || defaultState();
+  }
+
+  hasAnyProgress(st = this.state) {
+    if (!st) return false;
+    if (Object.values(st.completedMarkers || {}).some(Boolean)) return true;
+    for (const sub of Object.values(st.completedSubTasks || {})) {
+      if (sub && Object.values(sub).some(Boolean)) return true;
+    }
+    if (Object.values(st.manualCounts || {}).some((v) => Number(v) > 0)) return true;
+    if (Array.isArray(st.customMarkers) && st.customMarkers.length > 0) return true;
+    return false;
+  }
+
+  save() {
+    // Strictly isolate storage: signed-in users NEVER write into guest storage!
+    const key = this.activeUserId ? userStorageKey(this.activeUserId) : GUEST_STORAGE_KEY;
+    this._writeKey(key, this.state);
+  }
+
+  // Called when switching into an authenticated account (login, register, or page reload with valid cookie).
+  // Completely isolates accounts: never leaks another account's progress!
+  enterAuthenticatedSession(userId, cloudProgress, { importGuestIfCloudEmpty = false } = {}) {
+    // Always purge any legacy shared key so old pre-isolation data can never leak
+    this._removeKey(LEGACY_STORAGE_KEY);
+
+    const prevGuest = this.activeUserId === null ? this._readKey(GUEST_STORAGE_KEY) : null;
+    this.activeUserId = userId;
+
+    let shouldPushToCloud = false;
+
+    if (cloudProgress && typeof cloudProgress === 'object') {
+      // Authoritative cloud state for this specific account — NEVER merge another user's local state!
+      this.state = normalizeState(cloudProgress);
+    } else if (importGuestIfCloudEmpty && prevGuest && this.hasAnyProgress(prevGuest)) {
+      // Brand-new account created by a genuine guest who checked items while signed out
+      this.state = normalizeState(prevGuest);
+      shouldPushToCloud = true;
+    } else {
+      // Brand-new or empty account -> strictly fresh 0.0% state
+      this.state = defaultState();
+    }
+
+    // Clear guest storage once claimed/authenticated so nothing lingers
+    if (importGuestIfCloudEmpty) {
+      this._removeKey(GUEST_STORAGE_KEY);
+    }
+
+    this.notify({ type: 'auth_session_loaded', skipCloudPush: true });
+    return { shouldPushToCloud };
+  }
+
+  // Called when signing out (or when an authenticated session expires).
+  // Immediately wipes all visible progress and clears cached user data from this browser.
+  exitAuthenticatedSession() {
+    const oldUid = this.activeUserId;
+    this.activeUserId = null;
+
+    if (oldUid) {
+      this._removeKey(userStorageKey(oldUid));
+    }
+    this._removeKey(LEGACY_STORAGE_KEY);
+    this._removeKey(GUEST_STORAGE_KEY);
+
+    this.state = defaultState();
+    this.notify({ type: 'auth_signed_out', skipCloudPush: true });
   }
 
   subscribe(fn) {
@@ -177,7 +267,6 @@ class Store {
 
   // Count how many map pins / subtasks are completed for a given requirement ID
   getMapCountForRequirement(reqId) {
-    // Special set-based completion rules so individual sub-items don't over-count sets
     if (reqId === 'collectible_cards') {
       const perSet = {};
       for (const m of MAP_MARKERS) {
@@ -241,7 +330,6 @@ class Store {
     return count;
   }
 
-  // Get effective progress for a requirement
   getRequirementProgress(req) {
     const mapCount = this.getMapCountForRequirement(req.id);
     const hasManual = Object.prototype.hasOwnProperty.call(this.state.manualCounts, req.id);
@@ -323,7 +411,6 @@ class Store {
       }
     });
 
-    // Map marker stats
     const totalMarkers = MAP_MARKERS.length;
     let completedMarkersCount = 0;
     const byRegion = {};
@@ -453,93 +540,13 @@ class Store {
     if (!payload || typeof payload !== 'object') {
       throw new Error('Invalid save file format.');
     }
-    this.state = {
-      ...defaultState(),
-      ...payload,
-      _verifiedDataV2: true,
-      visibleCategories: {
-        ...defaultVisibleCategories(),
-        ...(payload.visibleCategories || {})
-      }
-    };
+    this.state = normalizeState(payload);
     this.notify({ type: 'imported' });
   }
 
   resetAll() {
     this.state = defaultState();
     this.notify({ type: 'reset' });
-  }
-
-  // Merge or apply progress loaded from a signed-in user's cloud account.
-  // Returns true if local guest progress added items not yet in cloudData (so caller should push back).
-  applyCloudState(cloudData, { mergeWithLocal = true } = {}) {
-    if (!cloudData || typeof cloudData !== 'object') return false;
-    const local = this.state;
-    const cloud = {
-      ...defaultState(),
-      ...cloudData,
-      _verifiedDataV2: true,
-      visibleCategories: {
-        ...defaultVisibleCategories(),
-        ...(cloudData.visibleCategories || {})
-      }
-    };
-
-    if (!mergeWithLocal) {
-      this.state = cloud;
-      this.notify({ type: 'cloud_loaded', skipCloudPush: true });
-      return false;
-    }
-
-    let localAddedSomething = false;
-
-    const mergedMarkers = { ...cloud.completedMarkers };
-    for (const [k, v] of Object.entries(local.completedMarkers || {})) {
-      if (v && !mergedMarkers[k]) {
-        mergedMarkers[k] = true;
-        localAddedSomething = true;
-      }
-    }
-
-    const mergedSubTasks = JSON.parse(JSON.stringify(cloud.completedSubTasks || {}));
-    for (const [mid, subMap] of Object.entries(local.completedSubTasks || {})) {
-      if (!subMap || typeof subMap !== 'object') continue;
-      if (!mergedSubTasks[mid]) mergedSubTasks[mid] = {};
-      for (const [sid, val] of Object.entries(subMap)) {
-        if (val && !mergedSubTasks[mid][sid]) {
-          mergedSubTasks[mid][sid] = true;
-          localAddedSomething = true;
-        }
-      }
-    }
-
-    const mergedManual = { ...(cloud.manualCounts || {}) };
-    for (const [reqId, val] of Object.entries(local.manualCounts || {})) {
-      const n = Number(val) || 0;
-      if (n > (Number(mergedManual[reqId]) || 0)) {
-        mergedManual[reqId] = n;
-        localAddedSomething = true;
-      }
-    }
-
-    const customById = new Map((cloud.customMarkers || []).map((c) => [c.id, c]));
-    for (const cm of (local.customMarkers || [])) {
-      if (cm && cm.id && !customById.has(cm.id)) {
-        customById.set(cm.id, cm);
-        localAddedSomething = true;
-      }
-    }
-
-    this.state = {
-      ...cloud,
-      completedMarkers: mergedMarkers,
-      completedSubTasks: mergedSubTasks,
-      manualCounts: mergedManual,
-      customMarkers: Array.from(customById.values())
-    };
-
-    this.notify({ type: 'cloud_loaded', skipCloudPush: true });
-    return localAddedSomething;
   }
 }
 
