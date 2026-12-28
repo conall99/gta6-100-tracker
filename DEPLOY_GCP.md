@@ -6,48 +6,66 @@ This app is zero-dependency Node.js (`>= 20`) and automatically switches from lo
 - A Google Cloud Project with billing enabled
 - `gcloud` CLI authenticated (`gcloud auth login`)
 
-## 2. Enable APIs & Create Firestore Database (Native Mode)
+## 2. Enable Required APIs & Create Firestore Database (Native Mode)
 ```bash
 export PROJECT_ID="your-gcp-project-id"
-export REGION="us-central1"
+export REGION="europe-west2"
 
 gcloud config set project "$PROJECT_ID"
-gcloud services enable run.googleapis.com cloudbuild.googleapis.com firestore.googleapis.com
+gcloud services enable \
+  run.googleapis.com \
+  cloudbuild.googleapis.com \
+  artifactregistry.googleapis.com \
+  firestore.googleapis.com \
+  secretmanager.googleapis.com
 
 # Create the default Firestore database (skip if you already have one)
 gcloud firestore databases create --location="$REGION" --type=firestore-native
 ```
 
-## 3. Generate a Strong Session Secret
-```bash
-export SESSION_SECRET=$(openssl rand -hex 32)
-```
-*(For production hardening, you can store `SESSION_SECRET` in Google Secret Manager and mount it via `--set-secrets`.)*
+## 3. Store `SESSION_SECRET` in Secret Manager (Least-Privilege Access)
+Never pass `SESSION_SECRET` through plaintext `--set-env-vars`. Store it in **Google Cloud Secret Manager** and grant access only to the Cloud Run runtime service account:
 
-## 4. Deploy to Cloud Run
 ```bash
-cd /data/data/com.termux/files/home/gta6-100-tracker
+# Identify the runtime service account (or create a dedicated service account)
+export PROJECT_NUMBER=$(gcloud projects describe "$PROJECT_ID" --format='value(projectNumber)')
+export RUNTIME_SA="${PROJECT_NUMBER}-compute@developer.gserviceaccount.com"
+
+# Create the secret and add a cryptographically random 32-byte hex value
+gcloud secrets create leonida-session-secret --replication-policy="automatic"
+openssl rand -hex 32 | tr -d '\n' | gcloud secrets versions add leonida-session-secret --data-file=-
+
+# Restrict secret access strictly to the Cloud Run runtime service account
+gcloud secrets add-iam-policy-binding leonida-session-secret \
+  --member="serviceAccount:${RUNTIME_SA}" \
+  --role="roles/secretmanager.secretAccessor"
+
+# Grant the runtime service account access to Firestore
+gcloud projects add-iam-policy-binding "$PROJECT_ID" \
+  --member="serviceAccount:${RUNTIME_SA}" \
+  --role="roles/datastore.user"
+```
+
+## 4. Deploy to Cloud Run Using `--set-secrets`
+```bash
+cd gta6-100-tracker
 
 gcloud run deploy leonida-100-tracker \
   --source . \
   --region "$REGION" \
+  --service-account "$RUNTIME_SA" \
   --allow-unauthenticated \
-  --set-env-vars "STORAGE_BACKEND=firestore,GOOGLE_CLOUD_PROJECT=${PROJECT_ID},SESSION_SECRET=${SESSION_SECRET}"
-```
-
-### Grant Cloud Run Service Account Firestore Access (if needed)
-Ensure the Cloud Run runtime service account (by default `<PROJECT_NUMBER>-compute@developer.gserviceaccount.com`) has the **`roles/datastore.user`** IAM role:
-```bash
-PROJECT_NUMBER=$(gcloud projects describe "$PROJECT_ID" --format='value(projectNumber)')
-gcloud projects add-iam-policy-binding "$PROJECT_ID" \
-  --member="serviceAccount:${PROJECT_NUMBER}-compute@developer.gserviceaccount.com" \
-  --role="roles/datastore.user"
+  --memory 512Mi \
+  --min-instances 0 \
+  --max-instances 5 \
+  --set-env-vars "NODE_ENV=production,STORAGE_BACKEND=firestore,GOOGLE_CLOUD_PROJECT=${PROJECT_ID}" \
+  --set-secrets "SESSION_SECRET=leonida-session-secret:latest"
 ```
 
 ## 5. (Optional) Enable "Continue with Google" Sign-In
-Email & Password accounts work immediately out of the box. To also display a **Continue with Google** button:
+Username & Password accounts work immediately out of the box (no email required). To also display a **Continue with Google** button:
 1. Go to **Google Cloud Console → APIs & Services → Credentials → Create Credentials → OAuth client ID → Web application**.
-2. Add your Cloud Run URL (e.g., `https://leonida-100-tracker-xxxxx.a.run.app`) under **Authorized JavaScript origins**.
+2. Add your Cloud Run URL (e.g., `https://leonida-100-tracker-xxxxx.europe-west2.run.app`) under **Authorized JavaScript origins**.
 3. Copy the Client ID (`xxxx.apps.googleusercontent.com`) and update the Cloud Run service:
 ```bash
 gcloud run services update leonida-100-tracker \
@@ -58,5 +76,5 @@ gcloud run services update leonida-100-tracker \
 ## 6. Verify Health
 ```bash
 curl https://<YOUR-CLOUD-RUN-URL>/api/health
-# Expected: {"ok":true,"storage":"firestore","googleAuthEnabled":true,"uptimeSec":...}
+# Expected: {"ok":true,"storage":"firestore","googleAuthEnabled":false,"uptimeSec":...}
 ```
