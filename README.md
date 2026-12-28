@@ -9,14 +9,5 @@ Interactive Leonida map, 100% completion checklist & guides, and cloud-synced pr
 - **Text-Free HD Base Map + Ultra-HD Tiles** with 74 dynamic zoom-scaling area labels (plus toggleable Classic Visit Leonida printed map & grid overlay).
 - **100% Completion Checklist & Guides** covering all 35 requirements for the *"A Long Road"* achievement/trophy, synced with map check-offs.
 
-## Run Locally
-```bash
-node server.js
-# Open http://localhost:3000
-```
-
-## Deploy to Google Cloud Run
-See [DEPLOY_GCP.md](./DEPLOY_GCP.md) for full `gcloud` deployment steps.
-
 ## Data Attribution
 Map pin coordinates, base map tiles, and location metadata adapted from [Open GTA 6 Map (fbritoferreira)](https://github.com/fbritoferreira/gta6), licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
